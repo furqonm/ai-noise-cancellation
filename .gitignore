@@ -1,0 +1,16 @@
+# Rust / Cargo build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+*.exe
+*.dll
+
+# Local sample / generated audio files
+/samples/
+*.wav
+
+# Editor / OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
