@@ -78,6 +78,7 @@ pub fn read_wav_mono_48k(path: &Path) -> Result<Vec<f32>> {
     for chunk in mono.chunks(1024) {
         resampler.process(chunk, &mut out)?;
     }
+    resampler.flush(&mut out)?;
     Ok(out)
 }
 

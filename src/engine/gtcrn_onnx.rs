@@ -253,6 +253,13 @@ impl GtcrnOnnxEngine {
 
             // Update streaming hidden state caches
             let conv_out = outputs["conv_cache_out"].try_extract_array::<f32>()?;
+            if conv_out.shape() != self.conv_cache.shape() {
+                anyhow::bail!(
+                    "Unexpected conv_cache_out shape {:?}, expected {:?}",
+                    conv_out.shape(),
+                    self.conv_cache.shape()
+                );
+            }
             if let (Some(dst), Some(src)) = (self.conv_cache.as_slice_mut(), conv_out.as_slice()) {
                 dst.copy_from_slice(src);
             } else {
@@ -260,6 +267,13 @@ impl GtcrnOnnxEngine {
             }
 
             let tra_out = outputs["tra_cache_out"].try_extract_array::<f32>()?;
+            if tra_out.shape() != self.tra_cache.shape() {
+                anyhow::bail!(
+                    "Unexpected tra_cache_out shape {:?}, expected {:?}",
+                    tra_out.shape(),
+                    self.tra_cache.shape()
+                );
+            }
             if let (Some(dst), Some(src)) = (self.tra_cache.as_slice_mut(), tra_out.as_slice()) {
                 dst.copy_from_slice(src);
             } else {
@@ -267,6 +281,13 @@ impl GtcrnOnnxEngine {
             }
 
             let inter_out = outputs["inter_cache_out"].try_extract_array::<f32>()?;
+            if inter_out.shape() != self.inter_cache.shape() {
+                anyhow::bail!(
+                    "Unexpected inter_cache_out shape {:?}, expected {:?}",
+                    inter_out.shape(),
+                    self.inter_cache.shape()
+                );
+            }
             if let (Some(dst), Some(src)) = (self.inter_cache.as_slice_mut(), inter_out.as_slice()) {
                 dst.copy_from_slice(src);
             } else {

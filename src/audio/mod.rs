@@ -212,6 +212,26 @@ impl MonoResampler {
         }
         Ok(())
     }
+
+    /// Flush remaining buffered samples by zero-padding the final chunk (for offline WAV decoding).
+    pub fn flush(&mut self, output: &mut Vec<f32>) -> Result<()> {
+        let Some(resampler) = &mut self.resampler else {
+            return Ok(());
+        };
+        if self.in_buf.is_empty() {
+            return Ok(());
+        }
+        let rem = self.in_buf.len();
+        self.in_scratch[0][..rem].copy_from_slice(&self.in_buf);
+        self.in_scratch[0][rem..].fill(0.0);
+        self.in_buf.clear();
+        let (_in_frames, out_frames) =
+            resampler.process_into_buffer(&self.in_scratch, &mut self.out_scratch, None)?;
+        let expected = ((rem as f64 / self.chunk_in as f64) * out_frames as f64).round() as usize;
+        let take = expected.min(out_frames);
+        output.extend_from_slice(&self.out_scratch[0][..take]);
+        Ok(())
+    }
 }
 
 fn rms_dbfs(samples: &[f32]) -> f32 {
@@ -375,9 +395,14 @@ impl LiveAudioSession {
                             AudioCommand::SwitchEngine(kind) => {
                                 match processor.switch_engine(kind) {
                                     Ok(()) => {
+                                        let stats = processor.last_stats();
                                         if let Ok(mut t) = telemetry_worker.lock() {
                                             t.active_engine = processor.engine_kind();
                                             t.provider_info = processor.provider_info().to_string();
+                                            t.inference_ms = stats.inference_ms;
+                                            t.frame_ms = stats.frame_ms;
+                                            t.rtf = 0.0;
+                                            t.lsnr_db = None;
                                             t.last_error = None;
                                         }
                                     }
@@ -526,6 +551,13 @@ impl LiveAudioSession {
             .unwrap_or_default()
     }
 
+    pub fn take_error(&self) -> Option<String> {
+        self.telemetry
+            .lock()
+            .ok()
+            .and_then(|mut t| t.last_error.take())
+    }
+
     pub fn stop(&mut self) {
         self.stop_flag.store(true, Ordering::Relaxed);
         if let Some(handle) = self.worker.take() {
@@ -556,7 +588,7 @@ where
     F: FnMut(&[f32]) + Send + 'static,
     E: FnMut(cpal::Error) + Send + 'static,
 {
-    let mut mono_buf = Vec::<f32>::with_capacity(2048);
+    let mut mono_buf = Vec::<f32>::with_capacity(4096);
     match fmt {
         SampleFormat::F32 => Ok(dev.build_input_stream(
             *cfg,
@@ -601,7 +633,7 @@ where
     F: FnMut(&mut [f32]) + Send + 'static,
     E: FnMut(cpal::Error) + Send + 'static,
 {
-    let mut mono_buf = Vec::<f32>::with_capacity(2048);
+    let mut mono_buf = Vec::<f32>::with_capacity(4096);
     match fmt {
         SampleFormat::F32 => Ok(dev.build_output_stream(
             *cfg,
@@ -670,5 +702,26 @@ fn expand_from_mono<T: SizedSample + FromSample<f32>>(mono: &[f32], channels: us
         for o in frame.iter_mut() {
             *o = sample;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mono_resampler_flush_preserves_tail() {
+        // 44.1 kHz -> 48 kHz with non-multiple length (1000 samples)
+        let input = vec![0.25f32; 1000];
+        let mut resampler = MonoResampler::new(44_100, 48_000).expect("resampler init");
+        let mut out = Vec::new();
+        resampler.process(&input, &mut out).unwrap();
+        let before_flush = out.len();
+        resampler.flush(&mut out).unwrap();
+        assert!(
+            out.len() > before_flush,
+            "Expected flush to emit remaining tail samples: before={before_flush}, after={}",
+            out.len()
+        );
     }
 }

@@ -73,11 +73,25 @@ impl NoiseSuppressorApp {
     }
 
     fn refresh_devices(&mut self) {
+        let prev_in_id = self
+            .input_devices
+            .get(self.selected_input_idx)
+            .map(|d| d.id_str.clone());
+        let prev_out_id = self
+            .output_devices
+            .get(self.selected_output_idx)
+            .map(|d| d.id_str.clone());
+
         match list_input_devices() {
             Ok(devs) => {
-                let def_idx = devs.iter().position(|d| d.is_default).unwrap_or(0);
+                let pref_idx = prev_in_id
+                    .as_deref()
+                    .and_then(|id| devs.iter().position(|d| d.id_str == id))
+                    .or_else(|| devs.iter().position(|d| d.is_default))
+                    .unwrap_or(0);
                 self.input_devices = devs;
-                self.selected_input_idx = def_idx.min(self.input_devices.len().saturating_sub(1));
+                self.selected_input_idx =
+                    pref_idx.min(self.input_devices.len().saturating_sub(1));
             }
             Err(e) => {
                 self.status_banner = Some((true, format!("Gagal membaca daftar mic: {}", e)));
@@ -85,10 +99,11 @@ impl NoiseSuppressorApp {
         }
         match list_output_devices() {
             Ok(devs) => {
-                // Prefer VB-Cable / Virtual device automatically if present, else default output
-                let pref_idx = devs
-                    .iter()
-                    .position(|d| d.is_virtual_cable)
+                // Preserve previous selection if still connected; otherwise prefer virtual cable or default output
+                let pref_idx = prev_out_id
+                    .as_deref()
+                    .and_then(|id| devs.iter().position(|d| d.id_str == id))
+                    .or_else(|| devs.iter().position(|d| d.is_virtual_cable))
                     .or_else(|| devs.iter().position(|d| d.is_default))
                     .unwrap_or(0);
                 self.output_devices = devs;
@@ -161,8 +176,17 @@ impl NoiseSuppressorApp {
         if self.offline_busy {
             return;
         }
-        let in_path = PathBuf::from(self.wav_input_path.trim());
-        let out_path = PathBuf::from(self.wav_output_path.trim());
+        let in_str = self.wav_input_path.trim();
+        let out_str = self.wav_output_path.trim();
+        if in_str.is_empty() || out_str.is_empty() {
+            self.status_banner = Some((
+                true,
+                "Path Input WAV dan Output WAV tidak boleh kosong.".to_string(),
+            ));
+            return;
+        }
+        let in_path = PathBuf::from(in_str);
+        let out_path = PathBuf::from(out_str);
         let engine = self.selected_engine;
         let cfg = self.config.clone();
 
@@ -214,38 +238,49 @@ impl eframe::App for NoiseSuppressorApp {
         // Poll live telemetry
         if let Some(session) = &self.live_session {
             self.last_telemetry = session.snapshot();
-            if let Some(err) = &self.last_telemetry.last_error {
-                self.status_banner = Some((true, err.clone()));
+            if let Some(err) = session.take_error() {
+                self.status_banner = Some((true, err));
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
 
         // Poll offline background jobs
         if let Some(rx) = &self.offline_rx {
-            if let Ok(msg) = rx.try_recv() {
-                self.offline_busy = false;
-                self.offline_rx = None;
-                match msg {
-                    BackgroundResult::WavDone(Ok(report)) => {
-                        self.status_banner = Some((
-                            false,
-                            format!(
-                                "WAV selesai ({}) -> {:.2} ms/frame (RTF {:.3}x)",
-                                report.engine, report.mean_frame_ms, report.rtf
-                            ),
-                        ));
-                        self.last_wav_report = Some(report);
-                    }
-                    BackgroundResult::WavDone(Err(e)) => {
-                        self.status_banner = Some((true, format!("Gagal proses WAV: {}", e)));
-                    }
-                    BackgroundResult::BenchDone(res) => {
-                        self.bench_results = res;
-                        self.status_banner = Some((false, "Benchmark selesai.".to_string()));
+            match rx.try_recv() {
+                Ok(msg) => {
+                    self.offline_busy = false;
+                    self.offline_rx = None;
+                    match msg {
+                        BackgroundResult::WavDone(Ok(report)) => {
+                            self.status_banner = Some((
+                                false,
+                                format!(
+                                    "WAV selesai ({}) -> {:.2} ms/frame (RTF {:.3}x)",
+                                    report.engine, report.mean_frame_ms, report.rtf
+                                ),
+                            ));
+                            self.last_wav_report = Some(report);
+                        }
+                        BackgroundResult::WavDone(Err(e)) => {
+                            self.status_banner = Some((true, format!("Gagal proses WAV: {}", e)));
+                        }
+                        BackgroundResult::BenchDone(res) => {
+                            self.bench_results = res;
+                            self.status_banner = Some((false, "Benchmark selesai.".to_string()));
+                        }
                     }
                 }
-            } else {
-                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.offline_busy = false;
+                    self.offline_rx = None;
+                    self.status_banner = Some((
+                        true,
+                        "Proses background terhenti secara tidak terduga.".to_string(),
+                    ));
+                }
             }
         }
 
@@ -335,11 +370,18 @@ impl eframe::App for NoiseSuppressorApp {
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     let mut checked = selected;
-                                    if ui.radio_value(&mut checked, true, "").clicked() || ui.label(RichText::new(kind.display_name()).strong()).clicked() {
-                                        return true;
-                                    }
-                                    false
-                                }).inner
+                                    let radio_clicked = ui.radio_value(&mut checked, true, "").clicked();
+                                    let label_clicked = ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(kind.display_name()).strong(),
+                                            )
+                                            .sense(egui::Sense::click()),
+                                        )
+                                        .clicked();
+                                    radio_clicked || label_clicked
+                                })
+                                .inner
                             });
 
                         // Make full card clickable via overlay sense or label below

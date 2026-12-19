@@ -1,7 +1,5 @@
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -151,7 +149,7 @@ pub fn execute() -> Result<()> {
                 post_filter_beta: post_filter,
                 onnx_model_path: cli.onnx_model,
             };
-            let mut session =
+            let session =
                 LiveAudioSession::start(input, output, kind, cfg, in_gain, out_gain)?;
             let tel = session.snapshot();
             println!("Engine     : {}", tel.provider_info);
@@ -159,8 +157,7 @@ pub fn execute() -> Result<()> {
             println!("Output Dev : {} ({} Hz)", tel.output_device_name, tel.output_rate_hz);
             println!("Tekan Ctrl+C untuk berhenti...\n");
 
-            let running = Arc::new(AtomicBool::new(true));
-            while running.load(Ordering::Relaxed) {
+            loop {
                 let s = session.snapshot();
                 let lsnr = s
                     .lsnr_db
@@ -177,13 +174,11 @@ pub fn execute() -> Result<()> {
                     lsnr
                 );
                 let _ = io::stdout().flush();
-                if let Some(err) = s.last_error {
+                if let Some(err) = session.take_error() {
                     eprintln!("\nWarning: {}", err);
                 }
                 thread::sleep(Duration::from_millis(120));
             }
-            session.stop();
-            Ok(())
         }
         Some(Commands::Wav {
             engine,
